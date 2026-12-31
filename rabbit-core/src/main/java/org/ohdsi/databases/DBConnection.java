@@ -105,6 +105,8 @@ public class DBConnection {
 
             if (dbType == DbType.ORACLE) {
                 execute("ALTER SESSION SET current_schema = " + database);
+            } else if (dbType == DbType.POSTGRESQL && postgresSchemaExists(database)) {
+                executeStatement("SET search_path TO " + quotePostgresIdentifier(database));
             } else if (dbType == DbType.POSTGRESQL || dbType == DbType.REDSHIFT) {
                 execute("SET search_path TO " + database);
             } else if (dbType == DbType.TERADATA) {
@@ -113,6 +115,65 @@ public class DBConnection {
                 execute("USE " + database);
             }
         }
+    }
+
+    /**
+     * Returns the table name in the form in which it can be used in an SQL statement.
+     *
+     * PostgreSQL folds unquoted identifiers to lower case, so a table name containing upper case letters can only be
+     * referenced when it is quoted. A name that does not match an existing table exactly is returned unchanged, so that
+     * PostgreSQL applies its own case folding to it. Names for all other database types are returned unchanged.
+     */
+    String toSqlTableName(String table) {
+        if (dbType == DbType.POSTGRESQL && postgresTableExists(table)) {
+            return quotePostgresIdentifier(table);
+        }
+        return table;
+    }
+
+    private String resolvePostgresSchema(String schema) {
+        return postgresSchemaExists(schema) ? schema : schema.toLowerCase();
+    }
+
+    private String resolvePostgresTable(String table) {
+        return postgresTableExists(table) ? table : table.toLowerCase();
+    }
+
+    private boolean postgresSchemaExists(String schema) {
+        return hasRows("SELECT 1 FROM pg_catalog.pg_namespace WHERE nspname = ?", schema);
+    }
+
+    // Only considers tables that can be found through the current search_path, see use()
+    private boolean postgresTableExists(String table) {
+        return hasRows("SELECT 1 FROM pg_catalog.pg_class WHERE relname = ? AND pg_catalog.pg_table_is_visible(oid)", table);
+    }
+
+    private boolean hasRows(String sql, String parameter) {
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, parameter);
+            try (ResultSet resultSet = statement.executeQuery()) {
+                return resultSet.next();
+            }
+        } catch (SQLException e) {
+            throw new RuntimeException(e.getMessage(), e);
+        }
+    }
+
+    // execute() splits its input on semicolons, which are allowed in a quoted identifier
+    private void executeStatement(String sql) {
+        try (Statement statement = connection.createStatement()) {
+            statement.execute(sql);
+        } catch (SQLException e) {
+            throw new RuntimeException(e.getMessage(), e);
+        }
+    }
+
+    static String quotePostgresIdentifier(String identifier) {
+        return "\"" + identifier.replace("\"", "\"\"") + "\"";
+    }
+
+    private static String quotePostgresLiteral(String value) {
+        return "'" + value.replace("'", "''") + "'";
     }
 
     public QueryResult query(String sql) {
@@ -222,7 +283,11 @@ public class DBConnection {
             } else if (dbType == DbType.MYSQL)
                 query = "SELECT COLUMN_NAME,DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = '" + database + "' AND TABLE_NAME = '" + table
                         + "';";
-            else if (dbType == DbType.POSTGRESQL || dbType == DbType.REDSHIFT)
+            else if (dbType == DbType.POSTGRESQL)
+                query = "SELECT COLUMN_NAME,DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = "
+                        + quotePostgresLiteral(resolvePostgresSchema(database)) + " AND TABLE_NAME = "
+                        + quotePostgresLiteral(resolvePostgresTable(table)) + " ORDER BY ordinal_position;";
+            else if (dbType == DbType.REDSHIFT)
                 query = "SELECT COLUMN_NAME,DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = '" + database.toLowerCase() + "' AND TABLE_NAME = '"
                         + table.toLowerCase() + "' ORDER BY ordinal_position;";
             else if (dbType == DbType.TERADATA) {
@@ -272,6 +337,7 @@ public class DBConnection {
     public QueryResult fetchRowsFromTable(String table, long rowCount, ScanParameters scanParameters) {
         String query = null;
         int sampleSize = scanParameters.getSampleSize();
+        table = toSqlTableName(table);
 
         if (dbType.supportsStorageHandler()) {
             query = dbType.getStorageHandler().getRowSampleQuery(table, rowCount, sampleSize);
@@ -333,7 +399,10 @@ public class DBConnection {
             query = "SELECT table_name FROM " +
                     "(SELECT table_name, owner FROM all_tables UNION ALL SELECT view_name, owner FROM all_views) tables_views " +
                     "WHERE owner='" + database.toUpperCase() + "'";
-        } else if (dbType == DbType.POSTGRESQL || dbType == DbType.REDSHIFT) {
+        } else if (dbType == DbType.POSTGRESQL) {
+            query = "SELECT table_name FROM information_schema.tables WHERE table_schema = "
+                    + quotePostgresLiteral(resolvePostgresSchema(database)) + " ORDER BY table_name";
+        } else if (dbType == DbType.REDSHIFT) {
             query = "SELECT table_name FROM information_schema.tables WHERE table_schema = '" + database.toLowerCase() + "' ORDER BY table_name";
         } else if (dbType == DbType.MS_ACCESS) {
             query = "SELECT Name FROM sys.MSysObjects WHERE (Type=1 OR Type=5) AND Flags=0;";

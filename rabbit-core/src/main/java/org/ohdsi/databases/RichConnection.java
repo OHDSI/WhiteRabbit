@@ -105,7 +105,7 @@ public class RichConnection implements Closeable {
 		else if (dbType == DbType.MS_ACCESS)
 			qr = query("SELECT COUNT(*) FROM [" + tableName + "];");
 		else
-			qr = query("SELECT COUNT(*) FROM " + tableName + ";");
+			qr = query("SELECT COUNT(*) FROM " + connection.toSqlTableName(tableName) + ";");
 		try {
 			returnVal = Long.parseLong(qr.iterator().next().getCells().get(0));
 		} catch (Exception e) {

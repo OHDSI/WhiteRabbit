@@ -17,6 +17,9 @@
  ******************************************************************************/
 package org.ohdsi.whiterabbit.scan;
 
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.usermodel.Workbook;
+import org.apache.poi.ss.usermodel.WorkbookFactory;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.ohdsi.databases.configuration.DbSettings;
@@ -31,6 +34,7 @@ import java.net.URISyntaxException;
 import java.net.URL;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.Collections;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -84,6 +88,30 @@ class SourceDataScanPostgreSQLIT {
 
         sourceDataScan.process(dbSettings, outFile.toString());
         assertTrue(ScanTestUtils.scanResultsSheetMatchesReference(outFile, Paths.get(referenceScanReport.toURI()), DbType.POSTGRESQL));
+    }
+
+    @Test
+    void testUpperCaseSchemaAndTableNames(@TempDir Path tempDir) throws IOException {
+        // https://github.com/OHDSI/WhiteRabbit/issues/416
+        DbSettings dbSettings = getTestDbSettings();
+        try (RichConnection richConnection = new RichConnection(dbSettings)) {
+            richConnection.execute("CREATE SCHEMA \"MixedCase\";"
+                    + "CREATE TABLE \"MixedCase\".\"Patient\" (\"PatientId\" integer, name varchar);"
+                    + "INSERT INTO \"MixedCase\".\"Patient\" VALUES (1, 'a'), (2, 'b');");
+            assertEquals(Collections.singletonList("Patient"), richConnection.getTableNames("MixedCase"));
+        }
+
+        dbSettings.database = "MixedCase";
+        dbSettings.tables = Collections.singletonList("Patient");
+        Path outFile = tempDir.resolve("scanresult.xlsx");
+        ScanTestUtils.createSourceDataScan().process(dbSettings, outFile.toString());
+
+        try (Workbook workbook = WorkbookFactory.create(outFile.toFile())) {
+            Row firstField = workbook.getSheet("Field Overview").getRow(1);
+            assertEquals("Patient", firstField.getCell(0).getStringCellValue());
+            assertEquals("PatientId", firstField.getCell(1).getStringCellValue());
+            assertNotNull(workbook.getSheet("Patient"));
+        }
     }
 
     private List<String> getTableNames(DbSettings dbSettings) {
